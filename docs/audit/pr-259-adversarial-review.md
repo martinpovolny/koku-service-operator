@@ -2,7 +2,11 @@
 
 ## Version & Date
 
-Version: 1.0 | Date: 2026-12-08 | Reviewer: AI-assisted
+Version: 1.1 | Date: 2026-12-09 | Reviewer: AI-assisted
+
+v1.1: Maintainer decision recorded. Existing installs are re-installed, not
+upgraded in place. F1–F4 are accepted, with a release note required. See
+[v1.1 Update](#v11-update--re-install-policy).
 
 Scope: [project-koku/koku-service-operator#259](https://github.com/project-koku/koku-service-operator/pull/259)
 "Remove operator-managed database/cache, ROS/Kruize, and the Django insights-rbac backend"
@@ -56,18 +60,18 @@ hygiene items.
 
 | # | Title | Severity | Status |
 |---|-------|----------|--------|
-| F1 | Silent Django RBAC → rbac-mini swap discards custom authorization data on upgrade | High | Open |
-| F2 | CRs using bundled DB/cache get stuck Degraded with a misleading `:5432` probe error; bundled pods keep running unmanaged | Medium | Open |
-| F3 | ROS/Kruize namespaced workloads, CronJobs and NetworkPolicies are orphaned on upgrade | Low | Open |
-| F4 | Kruize ClusterRole/ClusterRoleBinding (cluster-wide read) can no longer be removed by the operator | Medium | Open (documented manual step) |
+| F1 | Silent Django RBAC → rbac-mini swap discards custom authorization data on upgrade | High → Low | Accepted (re-install policy); release note required |
+| F2 | CRs using bundled DB/cache get stuck Degraded with a misleading `:5432` probe error; bundled pods keep running unmanaged | Medium → Low | Accepted (re-install policy); release note required |
+| F3 | ROS/Kruize namespaced workloads, CronJobs and NetworkPolicies are orphaned on upgrade | Low | Accepted (re-install policy) |
+| F4 | Kruize ClusterRole/ClusterRoleBinding (cluster-wide read) can no longer be removed by the operator | Medium → Low | Accepted; manual cleanup must be in the release note |
 | F5 | Unrelated behavior-changing bumps (rbac-mini pin, UBI base) are bundled into a removal PR | Low | Open |
-| F6 | `compatible-from.json` declares an edge from a never-shipped intermediate bundle | Low | Open |
-| F7 | `deleteLegacyRBACResources` sends 4 unconditional DELETEs per reconcile and deletes by name without an ownership check | Low | Open |
+| F6 | `compatible-from.json` declares upgrade edges that contradict the re-install policy | Low | Open (scope widened in v1.1) |
+| F7 | `deleteLegacyRBACResources` sends 4 unconditional DELETEs per reconcile and deletes by name without an ownership check | Low | Open (v1.1: remove the sweep) |
 | F8 | ROS recommendations route and `/costManagementRos/` UI location removed; pinned UI image not verified to have dropped the module | Low | Open (plausible) |
 | F9 | Empty or absent `spec.database`/`spec.cache` bypasses the CEL host rule and probes `:5432` | Low | Open (pre-existing, made more visible) |
 | F10 | Stale ROS, bundled-DB and Kruize references in scripts, tests and docs | Informational | Open |
 | F11 | Cache CEL rule no longer requires `auth.secretName` for external caches | Informational | Open |
-| F12 | Breaking v1alpha1 field removal has no ADR or release note; RBAC seed drift CI check removed | Informational | Open |
+| F12 | Breaking v1alpha1 field removal has no ADR or release note; RBAC seed drift CI check removed | Informational | Open (v1.1: release note drafted below) |
 
 ## Findings Detail
 
@@ -357,12 +361,91 @@ hygiene items.
 
 ## Accepted Risks
 
-None accepted yet. The PR's "Open follow-up tasks" cover F1 (Django data
-migration), F2/F3 (non-BYOI and ROS upgrade path), and part of F12. If the team
-confirms that **no beta or customer installation exists** for this operator,
-F1–F4 can be downgraded to Low and accepted, with that rationale recorded here.
+| # | Rationale (maintainer decision, 2026-12-09) | Condition |
+|---|---------------------------------------------|-----------|
+| F1 | Existing installs are re-installed, not upgraded in place. Django RBAC groups, policies and custom roles are not carried over. | The release note states that RBAC data is dropped and must be recreated. |
+| F2 | Bundled DB/cache was dev/CI-only, and re-install onto BYOI is the expected path. | The release note states that bundled DB/cache data is not migrated. |
+| F3 | Uninstalling the old CR garbage-collects all owned ROS/Kruize objects. | Re-install, not in-place upgrade. |
+| F4 | Kruize ClusterRole/ClusterRoleBinding have no ownerReference and survive uninstall. | The release note includes the manual `oc delete` step (already in `docs/install/uninstall.md`). |
+
+## v1.1 Update — re-install policy
+
+**Decision.** Installs created before this PR are expected to be uninstalled
+and re-installed. There is no in-place migration path. The dropped data must be
+documented in the release notes.
+
+**Effect on findings.**
+
+- **F1–F4:** accepted, see above. The remaining work is documentation.
+- **F6 (widened):** `compatible-from.json` still lists `d40c1287…`, the `main`
+  release before this PR. That tells `ValidateTransition` an automatic
+  `FollowOperator` upgrade from it is supported, which contradicts the
+  re-install policy. Drop both `d40c1287…` and `4bac971a…`, keeping only
+  `09c3383e…`. A pre-PR CR that is left in place then fails with an explicit
+  "no declared operator-managed upgrade edge" error instead of being swapped
+  silently. Pinned CRs are not covered by this check (see F1 in v1.0), so the
+  release note is still the primary control.
+- **F7 (changed recommendation):** `deleteLegacyRBACResources` exists only to
+  support in-place upgrades. Under the re-install policy it is dead weight: four
+  DELETEs per reconcile, forever. Remove it and its test instead of hardening it.
+- **F12:** the release note below covers the missing release note.
+
+**Where to publish.** The repository has no release-notes file. `releases/`
+holds Konflux Release CRs, not notes. Suggested home:
+`docs/install/README.md` (an "Upgrading from releases before #259" section), or
+a new `docs/install/upgrade-notes.md` linked from it. That follows the
+"Upgrade note" pattern already used in `docs/install/keycloak.md`.
+
+### Draft release note
+
+```markdown
+## Breaking changes — re-install required
+
+This release removes the operator-managed PostgreSQL and Valkey, the Resource
+Optimization Service (ROS) and Kruize, and the Django insights-rbac backend.
+In-place upgrade from earlier releases is not supported. Uninstall the existing
+CostManagementServiceConfig and operator, then install this release against
+externally managed (BYOI) infrastructure.
+
+### Data that is not carried over
+
+- **RBAC.** The RBAC service is now rbac-mini, built into the operator image.
+  Groups, policies, role bindings, and custom roles created in the Django
+  insights-rbac backend are not migrated. rbac-mini uses its own tables in
+  `costonprem_rbac`. The Django tables are left in place but are no longer
+  read. Organization membership is rebuilt from Keycloak by the
+  `spec.rbac.keycloakSync` CronJob. Recreate any custom roles and group
+  assignments after installation.
+- **Bundled database and cache.** `spec.database.deploy` and
+  `spec.cache.deploy` are removed. Data in the bundled PostgreSQL is not
+  migrated. To keep it, dump it before uninstalling and restore it into your
+  external PostgreSQL. Set `spec.database.host`, `spec.database.secretName`,
+  and `spec.cache.host`.
+- **ROS / Kruize.** `spec.ros`, `spec.kruize`, and
+  `spec.objectStorage.buckets.ros` are removed. Recommendations stored in the
+  ROS and Kruize databases are no longer served.
+
+### Removed CR fields
+
+`spec.database.{deploy,image,storage,resources}`,
+`spec.cache.{deploy,image,persistence,resources}`, `spec.global.storageClass`,
+`spec.ros`, `spec.kruize`, `spec.rbac.{image,worker,backend}`,
+`spec.objectStorage.buckets.ros`. The API server prunes these fields on write.
+
+### Manual cleanup
+
+If ROS was enabled, delete the cluster-scoped Kruize RBAC objects. They have
+no owner reference and survive uninstall:
+
+    oc get clusterrole,clusterrolebinding -o name | grep -- '-kruize'
+    oc delete <names from the previous command>
+
+Remove the `costonprem_ros` and `costonprem_kruize` databases and the Django
+RBAC tables from your PostgreSQL when they are no longer needed.
+```
 
 ## Current State
 
-12 findings: 0 Critical, 1 High, 2 Medium, 6 Low, 3 Informational.
-0 resolved, 0 accepted, 12 open.
+v1.1: 12 findings. 4 accepted (F1–F4, release note required), 8 open
+(F5–F12). Severity after acceptance: 0 Critical, 0 High, 0 Medium, 9 Low,
+3 Informational.
